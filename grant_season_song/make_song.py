@@ -499,20 +499,30 @@ def write_midi(song, path):
     TPS = 960                                         # ticks per second (tempo 120, 480 tpb)
     mid = mido.MidiFile(ticks_per_beat=480)
     events = []                                       # (time_s, priority, msg)
+    rng = np.random.default_rng(5)
 
     def note(ch, m, t, d, vel):
         m = int(m + TRANSPOSE)
         if not (0 < m < 128) or d <= 0:
             return
+        if ch != 9:                                   # human feel: tiny timing/velocity variation
+            t = max(0.0, t + rng.normal(0, 0.007))
+            vel = vel + rng.integers(-5, 6)
         events.append((t, 1, mido.Message("note_on", channel=ch, note=m, velocity=int(max(1, min(127, vel))))))
         events.append((t + d, 0, mido.Message("note_off", channel=ch, note=m, velocity=0)))
 
-    PROG = {0: 48, 1: 45, 2: 60, 3: 73, 4: 9, 5: 52, 6: 53, 7: 47, 8: 61, 10: 68, 11: 46, 12: 49}
+    PROG = {0: 48, 1: 45, 2: 60, 3: 73, 4: 9, 5: 52, 6: 53, 7: 47, 8: 61, 10: 68, 11: 46, 12: 49,
+            13: 14, 14: 42, 15: 48}
     for ch, pg in PROG.items():
         events.append((0.0, -1, mido.Message("program_change", channel=ch, program=pg)))
-    for ch, vol in {0: 92, 1: 100, 2: 88, 3: 78, 4: 80, 5: 80, 6: 72, 7: 100, 8: 84, 9: 70, 10: 82, 11: 90, 12: 70}.items():
+    for ch, vol in {0: 96, 1: 84, 2: 86, 3: 76, 4: 78, 5: 82, 6: 74, 7: 96, 8: 84, 9: 64, 10: 82, 11: 88, 12: 80,
+                    13: 80, 14: 92, 15: 84}.items():
         events.append((0.0, -1, mido.Message("control_change", channel=ch, control=7, value=vol)))
-        events.append((0.0, -1, mido.Message("control_change", channel=ch, control=91, value=70)))  # reverb send
+        events.append((0.0, -1, mido.Message("control_change", channel=ch, control=91, value=92)))  # hall reverb
+        events.append((0.0, -1, mido.Message("control_change", channel=ch, control=93, value=25)))  # chorus
+
+    def cc(ch, t, ctl, val):
+        events.append((max(0.0, t), 0.5, mido.Message("control_change", channel=ch, control=ctl, value=int(val))))
     windows = choose_chords(song)
     tutti_spans = []
     for n in song.notes:
@@ -531,19 +541,43 @@ def write_midi(song, path):
         if ta >= song.song_end:
             break
         root, pcs = CHORDS[name]
-        # strings: smooth 4-note voicing in the middle register
-        cands = [m for m in range(53, 72) if m % 12 in pcs]
-        voicing = sorted(cands, key=lambda m: abs(m - 62))[:4]
-        note(0, voicing[0], ta, tb - ta + 0.02, 58)
-        for m in voicing[1:]:
-            note(0, m, ta, tb - ta + 0.02, 52)
-        # pizzicato bass: root then fifth, like the classic oom-pah
+        # strings: 4 voices that move as little as possible from chord to chord (smooth voice leading)
+        cands = [m for m in range(53, 74) if m % 12 in pcs]
+        if prev_voicing is None:
+            voicing = sorted(sorted(cands, key=lambda m: abs(m - 62))[:4])
+        else:
+            voicing, used = [], set()
+            for pv in prev_voicing:
+                c = min((m for m in cands if m not in used), key=lambda m: abs(m - pv))
+                voicing.append(c); used.add(c)
+            if len({m % 12 for m in voicing} & set(pcs[:3])) < 3:      # make sure the chord is complete
+                missing = [pc for pc in pcs[:3] if pc not in {m % 12 for m in voicing}]
+                for pc in missing:
+                    voicing[1] = min((m for m in cands if m % 12 == pc), key=lambda m: abs(m - voicing[1]))
+            voicing = sorted(voicing)
+        prev_voicing = voicing
+        dur = tb - ta + 0.04                                     # legato overlap
+        for i, m in enumerate(voicing):
+            note(0, m, ta, dur, 60 if i == 0 else 54)
+        for m in voicing[-2:]:
+            note(12, m + 12, ta, dur, 42)                        # high, airy string layer
+        for ch in (0, 12):                                        # gentle swell within each chord
+            cc(ch, ta, 11, 86); cc(ch, ta + 0.5 * (tb - ta), 11, 104); cc(ch, tb - 0.02, 11, 92)
+        # bass: sustained cellos + light pizzicato oom-pah
         rootm = 41 + ((root - 5) % 12)
         if rootm > 47:
             rootm -= 12
         half = (tb - ta) / 2
-        note(1, rootm, ta, half * 0.9, 88)
-        note(1, rootm + (7 if rootm + 7 <= 52 else -5), ta + half, half * 0.9, 74)
+        note(14, rootm, ta, dur, 70)
+        note(1, rootm, ta, half * 0.8, 68)
+        note(1, rootm + (7 if rootm + 7 <= 52 else -5), ta + half, half * 0.8, 56)
+        # horns underneath every verse, warmer and louder on the big lines
+        if ta >= song.intro_end - 1e-6:
+            hv = [m for m in range(50, 64) if m % 12 in pcs][:2]
+            for m in hv:
+                note(2, m, ta, dur, 74 if in_tutti(ta) else 46)
+        if in_tutti(ta) and not any(a - 0.05 <= ta < b for a, b in five_spans):
+            note(7, rootm, ta, 0.4, 62)                           # timpani pulse on the big lines
         # soft "ooh" choir throughout the verses, bigger "aah" choir + horns on the big lines
         if ta >= song.intro_end - 1e-6:
             for m in voicing[:3]:
@@ -551,9 +585,6 @@ def write_midi(song, path):
         if in_tutti(ta) or ta < song.intro_end:
             for m in voicing[:3]:
                 note(5, m, ta, tb - ta + 0.05, 64 if ta >= song.intro_end else 0)
-            hv = [m for m in range(50, 64) if m % 12 in pcs][:2]
-            for m in hv:
-                note(2, m, ta, tb - ta + 0.03, 70)
     # melody doublings
     for n in song.notes:
         t, d, m = n["t"], n["dur"], n["midi"]
@@ -564,7 +595,9 @@ def write_midi(song, path):
             continue
         verse = n["verse"]
         if verse >= 2:
-            note(3, m + 12, t, d * 0.92, 40 + min(20, verse * 2))        # flute grows through the song
+            note(3, m + 12, t, d * 0.92, 38 + min(20, verse * 2))        # flute grows through the song
+        if verse >= 5:
+            note(15, m + 12, t, d * 1.02, 26 + min(16, verse * 2))       # violins softly an octave above her
         if n.get("tutti") and n["word"] != ("Five",) and verse >= 1:
             note(4, m + 12, t, min(d, 0.5), 58)                          # glockenspiel on the last line
     # "Five crying trainees!": brass fanfare + timpani roll
@@ -588,7 +621,8 @@ def write_midi(song, path):
         arp = [m for m in range(48, 79) if m % 12 in pcs][:8]
         for i, m in enumerate(arp):
             note(11, m, a - 0.45 + i * 0.05, 1.2, 60 + i * 3)
-        events.append((a, 1, mido.Message("note_on", channel=9, note=81, velocity=70)))
+        note(13, 65, a, 2.5, 74)                                          # church bell
+        events.append((a, 1, mido.Message("note_on", channel=9, note=81, velocity=60)))
         events.append((a + 0.3, 0, mido.Message("note_off", channel=9, note=81, velocity=0)))
     # sleigh bells on the eighths through the verses
     t, k = song.verses[0]["start"], 0
@@ -622,7 +656,7 @@ def render_orchestra(song, total):
     wpath = os.path.join(tempfile.gettempdir(), "grant_season_orch.wav")
     write_midi(song, mpath)
     subprocess.run(["fluidsynth", "-ni", "-g", "0.45", "-r", str(SR), "-F", wpath,
-                    "-o", "synth.reverb.room-size=0.75", "-o", "synth.reverb.level=0.6",
+                    "-o", "synth.reverb.room-size=0.85", "-o", "synth.reverb.level=0.75", "-o", "synth.reverb.damp=0.4",
                     "-o", "synth.reverb.width=0.9", SF2, mpath], check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     import soundfile as sf
@@ -718,7 +752,7 @@ def render_audio(song):
     print("  orchestra (FluidSynth)", flush=True)
     orch = render_orchestra(song, total)[:N]
     # orchestra: less low-mid mud, leave room for the voice around 1-4 kHz
-    orch = eq(orch, [(20, -12), (55, 0), (180, -1), (350, -4), (700, -2), (1500, -3), (3000, -4),
+    orch = eq(orch, [(20, -12), (50, 1), (90, 2.5), (180, 0), (350, -4), (700, -2), (1500, -3), (3000, -4),
                      (6000, -1), (10000, 0), (20000, 0)])
     cache = os.environ.get("VOCAL_CACHE")
     if cache and os.path.exists(cache):
