@@ -826,8 +826,8 @@ def make_background():
     title = "The 12 Days of Grant Season"
     tw = d.textlength(title, font=tf)
     d.text(((W - tw) / 2, 22), title, font=tf, fill=GOLD)
-    d.rounded_rectangle([40, 90, 400, 690], radius=28, fill=(10, 40, 30), outline=(200, 30, 40), width=4)
-    d.rounded_rectangle([430, 90, 1240, 690], radius=28, fill=(10, 40, 30), outline=(60, 120, 80), width=2)
+    d.rounded_rectangle([24, 82, 836, 698], radius=22, fill=(10, 40, 30), outline=(200, 30, 40), width=4)
+    d.rounded_rectangle([852, 82, 1256, 698], radius=22, fill=(10, 40, 30), outline=(60, 120, 80), width=2)
     return bg
 
 
@@ -864,102 +864,157 @@ def wrap_line(syls, font, maxw, d):
     return rows
 
 
+ILL_DIR = os.path.join(HERE, "illustrations")
+PIC_BOX = (40, 98, 820, 682)        # x0, y0, x1, y1 of the picture area
+
+
+def load_illustrations():
+    """Straightened lab illustrations, one per day (illustrations/dayNN.jpg), lightly trimmed."""
+    out = {}
+    bw, bh = PIC_BOX[2] - PIC_BOX[0], PIC_BOX[3] - PIC_BOX[1]
+    for day in range(1, 13):
+        path = os.path.join(ILL_DIR, f"day{day:02d}.jpg")
+        if not os.path.exists(path):
+            continue
+        im = Image.open(path).convert("RGB")
+        mx, my = int(im.width * 0.012), int(im.height * 0.012)
+        im = im.crop((mx, my, im.width - mx, im.height - my))
+        sc = min(bw / im.width, bh / im.height) * 1.06          # 6% headroom for the slow zoom
+        out[day] = im.resize((int(im.width * sc), int(im.height * sc)), Image.LANCZOS)
+    return out
+
+
+def picture_frame(ill, day, prog):
+    """The illustration for `day` at slow-zoom progress prog (0..1), with a white photo border."""
+    src = ill[day]
+    bw, bh = PIC_BOX[2] - PIC_BOX[0], PIC_BOX[3] - PIC_BOX[1]
+    fit = min(bw / (src.width / 1.06), bh / (src.height / 1.06))
+    w0, h0 = src.width / 1.06, src.height / 1.06                 # displayed size at zoom 1.0
+    z = 1.0 + 0.05 * prog
+    cw, ch = w0 / z, h0 / z
+    cx, cy = src.width / 2, src.height / 2
+    crop = src.crop((int(cx - cw / 2), int(cy - ch / 2), int(cx + cw / 2), int(cy + ch / 2)))
+    crop = crop.resize((int(w0) - 16, int(h0) - 16), Image.BILINEAR)
+    framed = Image.new("RGB", (int(w0), int(h0)), (250, 248, 240))
+    framed.paste(crop, (8, 8))
+    return framed
+
+
 def render_video(song, wav, total):
     out = os.path.join(HERE, "grant_season_song.mp4")
     bg = make_background()
     snow = Snow()
-    big = ImageFont.truetype(FONT_SERIF, 150)
-    lab = ImageFont.truetype(FONT_B, 30)
-    small = ImageFont.truetype(FONT_B, 22)
+    ill = load_illustrations()
+    lab = ImageFont.truetype(FONT_B, 22)
+    badge_f = ImageFont.truetype(FONT_SERIF, 46)
     title_big = ImageFont.truetype(FONT_SERIF, 72)
+    sub_f = ImageFont.truetype(FONT_B, 28)
+    finale_f = ImageFont.truetype(FONT_SERIF, 60)
     proc = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
                              "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-i", wav,
                              "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
                              "-c:a", "aac", "-b:a", "192k", "-shortest", out], stdin=subprocess.PIPE)
+    # collage of all illustrations (intro background + finale)
+    collage = Image.new("RGB", (W, H), (8, 30, 22))
+    tw_, th_ = 300, 205
+    for i, day in enumerate(sorted(ill)):
+        th = ill[day].copy(); th.thumbnail((tw_ - 14, th_ - 14))
+        cx, cy = 20 + (i % 4) * (tw_ + 10), 60 + (i // 4) * (th_ + 10)
+        collage.paste(th, (cx + (tw_ - th.width) // 2, cy + (th_ - th.height) // 2))
     nframes = int(total * FPS)
     layout_cache = {}
+    prev_key, cur_key, key_start = None, None, 0.0
     for fi in range(nframes):
         t = fi / FPS
-        im = bg.copy()
-        d = ImageDraw.Draw(im)
-        snow.draw(d, t)
         if t < song.intro_end:
-            # title card
-            d.rectangle([40, 90, 1240, 690], fill=(10, 40, 30))
+            # title card over a dimmed collage of the lab's illustrations
+            im = Image.blend(collage, Image.new("RGB", (W, H), (8, 30, 22)), 0.72)
+            d = ImageDraw.Draw(im)
+            snow.draw(d, t)
             for i, line in enumerate(["The 12 Days of", "Grant Season"]):
                 tw = d.textlength(line, font=title_big)
-                d.text(((W - tw) / 2, 220 + i * 95), line, font=title_big, fill=GOLD)
-            sub = "a lab-life carol  •  sing along!"
-            tw = d.textlength(sub, font=lab)
-            d.text(((W - tw) / 2, 440), sub, font=lab, fill=DIM)
-            em = emoji_img("\U0001F42D", 90)
-            im.paste(em, (W // 2 - 160, 510), em)
-            em = emoji_img("\U0001F52C", 90)
-            im.paste(em, (W // 2 - 45, 510), em)
-            em = emoji_img("⏰", 90)
-            im.paste(em, (W // 2 + 70, 510), em)
+                d.text(((W - tw) / 2, 230 + i * 95), line, font=title_big, fill=GOLD)
+            sub = "a lab-life carol  \u2022  sing along!"
+            tw = d.textlength(sub, font=sub_f)
+            d.text(((W - tw) / 2, 455), sub, font=sub_f, fill=(235, 240, 235))
+            if t < 1.0:
+                im = Image.blend(Image.new("RGB", (W, H), (0, 0, 0)), im, t)
         else:
+            im = bg.copy()
+            d = ImageDraw.Draw(im)
+            snow.draw(d, t)
             vi = max(i for i, v in enumerate(song.verses) if v["start"] <= t)
             v = song.verses[vi]
-            # left panel: day number + current gift emoji
             day = v["day"]
-            d.text((220, 112), "DAY", font=lab, fill=DIM, anchor="mt")
-            d.text((220, 150), str(day), font=big, fill=GOLD, anchor="mt")
             cur_line = 0
             for li, ln in enumerate(v["lines"]):
                 if ln["syls"][0][2] <= t:
                     cur_line = li
             ln = v["lines"][cur_line]
-            ek = ln["emoji"] if ln["emoji"] else day
-            # pulse on the beat
-            pulse = 1 + 0.06 * max(0, math.cos((t - ln["syls"][0][2]) / EIGHTH * math.pi))
-            sz = int(190 * pulse)
-            em = emoji_img(EMOJI[ek], sz)
-            im.paste(em, (220 - em.width // 2, 440 - em.height // 2 + 20), em)
-            cap = "new this verse!" if cur_line == 0 else ""
-            if cap:
-                d.text((220, 630), cap, font=small, fill=DIM, anchor="mt")
-            # right panel: lyrics
+            key = ln["emoji"] if ln["emoji"] else day          # the gift being sung right now
+            if key != cur_key:
+                prev_key, cur_key, key_start = cur_key, key, ln["syls"][0][2]
+            # ---- picture: crossfade + slow zoom
+            line_dur = max(0.6, (v["lines"][cur_line + 1]["syls"][0][2] if cur_line + 1 < len(v["lines"])
+                                 else v["end"]) - key_start)
+            prog = min(1.0, (t - key_start) / line_dur)
+            if cur_key in ill:
+                pic = picture_frame(ill, cur_key, prog)
+                fade = min(1.0, (t - key_start) / 0.28)
+                if fade < 1.0 and prev_key in ill:
+                    old = picture_frame(ill, prev_key, 1.0)
+                    base = Image.new("RGB", (PIC_BOX[2] - PIC_BOX[0], PIC_BOX[3] - PIC_BOX[1]), (10, 40, 30))
+                    b2 = base.copy()
+                    base.paste(old, ((base.width - old.width) // 2, (base.height - old.height) // 2))
+                    b2.paste(pic, ((b2.width - pic.width) // 2, (b2.height - pic.height) // 2))
+                    im.paste(Image.blend(base, b2, fade), (PIC_BOX[0], PIC_BOX[1]))
+                else:
+                    im.paste(pic, (PIC_BOX[0] + (PIC_BOX[2] - PIC_BOX[0] - pic.width) // 2,
+                                   PIC_BOX[1] + (PIC_BOX[3] - PIC_BOX[1] - pic.height) // 2))
+            # ---- day badge
+            d.ellipse([34, 92, 144, 202], fill=(200, 30, 40), outline=(255, 215, 120), width=4)
+            d.text((89, 122), "DAY", font=lab, fill=(255, 240, 220), anchor="mm")
+            d.text((89, 160), str(day), font=badge_f, fill=(255, 255, 255), anchor="mm")
+            # ---- lyrics panel
             if vi not in layout_cache:
                 n_lines = len(v["lines"])
-                fs = 34 if n_lines <= 6 else (30 if n_lines <= 9 else 26)
+                fs = 26 if n_lines <= 6 else (23 if n_lines <= 9 else 20)
                 font = ImageFont.truetype(FONT_B, fs)
                 rows = []
                 for li, l in enumerate(v["lines"]):
-                    maxw = 720 if l["kind"] == "head" else 680
+                    maxw = 360 if l["kind"] == "head" else 330
                     for ri, r in enumerate(wrap_line(l["syls"], font, maxw, d)):
                         rows.append((li, ri, r))
-                rh = min(int(fs * 1.45), int(560 / len(rows)))
-                y0 = 110 + max(0, (570 - rh * len(rows)) // 2)
+                rh = min(int(fs * 1.5), int(585 / len(rows)))
+                y0 = 98 + max(0, (585 - rh * len(rows)) // 2)
                 layout_cache[vi] = (font, rows, rh, y0)
             font, rows, rh, y0 = layout_cache[vi]
             for k, (li, ri, r) in enumerate(rows):
                 y = y0 + k * rh
                 l = v["lines"][li]
-                x = 470
+                x = 868
+                if li == cur_line:
+                    d.rounded_rectangle([860, y - 1, 1248, y + rh - 3], radius=8, fill=(30, 85, 55))
                 if l["kind"] == "item":
                     if ri == 0:
-                        e = emoji_img(EMOJI[l["emoji"]], int(rh * 0.8))
-                        im.paste(e, (x, y + (rh - e.height) // 2 - 2), e)
-                    x += int(rh * 0.8) + 14
-                if li == cur_line:
-                    d.rounded_rectangle([455, y - 2, 1225, y + rh - 4], radius=10, fill=(30, 85, 55))
-                    if l["kind"] == "item" and ri == 0:
-                        e = emoji_img(EMOJI[l["emoji"]], int(rh * 0.8))
-                        im.paste(e, (470, y + (rh - e.height) // 2 - 2), e)
+                        e = emoji_img(EMOJI[l["emoji"]], int(rh * 0.78))
+                        im.paste(e, (x, y + (rh - e.height) // 2 - 1), e)
+                    x += int(rh * 0.78) + 10
                 for disp, sp, st in r:
                     txt = disp + (" " if sp else "")
                     col = GOLD if st <= t else (DIM if li >= cur_line else (150, 175, 160))
                     d.text((x, y + 2), txt, font=font, fill=col)
                     x += d.textlength(txt, font=font)
-        if t > song.song_end - 0.2:
-            a = min(1, (t - song.song_end + 0.2) / 1.2)
-            d.rectangle([0, 0, W, H], fill=None)
-            ov = Image.new("RGB", (W, H), (8, 30, 22))
+        if t > song.song_end - 0.4:
+            # finale: all twelve illustrations + a send-off
+            a = min(1.0, (t - song.song_end + 0.4) / 1.2)
+            ov = collage.copy()
             od = ImageDraw.Draw(ov)
             msg = "Good luck with your submission!"
-            tw = od.textlength(msg, font=title_big)
-            od.text(((W - tw) / 2, 300), msg, font=title_big, fill=GOLD)
+            tw = od.textlength(msg, font=finale_f)
+            od.rounded_rectangle([(W - tw) / 2 - 40, 305, (W + tw) / 2 + 40, 415], radius=24, fill=(8, 30, 22),
+                                 outline=GOLD, width=3)
+            od.text(((W - tw) / 2, 322), msg, font=finale_f, fill=GOLD)
             im = Image.blend(im, ov, a)
         proc.stdin.write(im.tobytes())
         if fi % (FPS * 20) == 0:
